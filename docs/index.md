@@ -44,6 +44,7 @@ src/
    ├─ playbackBridge.ts            # 播放命令/事件 IPC 桥
    ├─ parseService.ts             # 抓取+解析协调（capture_list_html + 监听结果）
    ├─ playlistStore.ts             # 列表文档 load/save IPC
+   ├─ playlistSync.ts              # 歌单刷新镜像合并（纯函数）
    ├─ historyStore.ts              # 编辑/播放历史追加 IPC
    ├─ playbackReducer.ts           # 播放事件 → UI 状态（纯函数）
    ├─ playbackProgress.ts          # 播放条目进度更新（纯函数）
@@ -119,7 +120,7 @@ Chrome Cookie，也不要求安装浏览器扩展。此前的
 └─────────────────────────────┴───────────────────────┘
 ```
 
-- **列表区**：`.sidebar-scroll`(「＋ 新增列表」虚线按钮 → 各列表项 → 最近播放/编辑历史)。列表区和队列区之间的 `.sidebar-splitter` 可拖动调整宽度。列表项 `onContextMenu` 弹 `.ctx-menu`(重命名/删除)。
+- **列表区**：`.sidebar-scroll`(「＋ 新增列表」虚线按钮 → 各列表项 → 最近播放/编辑历史)。列表区和队列区之间的 `.sidebar-splitter` 可拖动调整宽度。列表项 `onContextMenu` 弹 `.ctx-menu`(刷新/重命名/删除)。
 - **队列区**：标题 + 来源 URL + notice + `.playlist-row`(双击播放、×删除)。
 - **播放区**：`playerRef` 测矩形上报 Rust 校准子 webview，播放器跨满窗口上下高度。占位 HTML 仅在 webview 隐藏时可见。
 - **z-order 关键**：原生子 webview 永远在 HTML 之上 → 导入/编辑时 `webviewVisibleRef=false` 上报 `(0,0,0,0)` 隐藏；左侧切换本地列表不导航、不刷新、不隐藏当前 WebView，只有队列区选择视频或播放区操作才改变 WebView。
@@ -174,6 +175,8 @@ Chrome Cookie，也不要求安装浏览器扩展。此前的
 | 落库 `applyImport`（去重追加/新建，用 listTitle） | [App.tsx:249](../src/App.tsx#L249) |
 | 删除整列表 `handleDeletePlaylist` | [App.tsx:306](../src/App.tsx#L306) |
 | 重命名 `handleRenamePlaylist` | [App.tsx:329](../src/App.tsx#L329) |
+| 右键刷新列表 `handleRefreshPlaylist`（重抓源 URL，完全镜像：新增追加/缺失移除/顺序对齐，存活条目保留播放进度） | [App.tsx](../src/App.tsx) |
+| 镜像合并 `mirrorPlaylistItems` | [playlistSync.ts](../src/services/playlistSync.ts) |
 | 分割栏拖拽 `onSplitterMouseDown` | [App.tsx:348](../src/App.tsx#L348) |
 | 播放 `handlePlay` | [App.tsx:368](../src/App.tsx#L368) |
 | 打开登录/显示 webview | [App.tsx:379-380](../src/App.tsx#L379) |

@@ -9,8 +9,9 @@ import { nextItem, previousItem, resolvePlaybackNavigationContext } from './serv
 import { createTauriPlaybackBridge, type PlaybackCommand, type PlaybackEvent } from './services/playbackBridge';
 import { getPlaybackStartPosition, updatePlaylistItemPosition } from './services/playbackProgress';
 import { reducePlayback, type PlaybackUiState } from './services/playbackReducer';
-import { captureAndParse, refreshVideoTitle } from './services/parseService';
+import { captureAndParse } from './services/parseService';
 import { createTauriStore } from './services/playlistStore';
+import { mirrorPlaylistItems } from './services/playlistSync';
 import { BILIBILI_LIST_HINT, focusBilibiliWebview, navigateBilibili, openBilibiliLogin, setBilibiliBounds } from './services/webviewStore';
 import type { LocalPlaylist, ParsedItem, PlaylistDocument, PlaylistItem } from './types/playlist';
 
@@ -38,8 +39,6 @@ export default function App() {
   const [playback, setPlayback] = useState<PlaybackUiState>(initialPlaybackState);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  // 正在刷新标题的视频 id 集合：刷新中按钮禁用+转圈。
-  const [refreshingIds, setRefreshingIds] = useState<Set<string>>(() => new Set());
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; playlistId: string } | null>(null);
   // 当前正在播放的视频所属列表 id（与选中列表 activePlaylistId 区分）。
   // 侧边栏据此给"正在播放"的列表加播放标记；切列表浏览时若正在播放则不隐藏 webview。
@@ -587,6 +586,51 @@ export default function App() {
     }).catch((error) => setNotice(`记录编辑历史失败：${String(error)}`));
   };
 
+  /// 刷新列表：右键侧边栏列表项触发，从来源 URL 重新抓取并**完全镜像**源列表
+  /// （新增追加、缺失移除、顺序对齐源；存活条目保留播放进度/计数，标题等取线上最新）。
+  /// 与导入同口径：隐藏 webview 后台抓取，若正在播放该列表的视频则播放被打断；
+  /// 正在播放的条目若被镜像移除，重置播放状态（与删除列表一致）。
+  const handleRefreshPlaylist = async (playlistId: string) => {
+    const target = playlists.find((playlist) => playlist.id === playlistId);
+    if (!target || busy) return;
+    setBusy(true);
+    setNotice('正在刷新列表…');
+    try {
+      await hideBilibiliWebview();
+      await navigateBilibili(target.sourceUrl);
+      const { items: parsedItems } = await captureAndParse(target.sourceUrl);
+      const { items, added, removed } = mirrorPlaylistItems(target.items, parsedItems);
+      setPlaylists((value) => value.map((playlist) =>
+        playlist.id === playlistId
+          ? { ...playlist, items, updatedAt: new Date().toISOString() }
+          : playlist
+      ));
+      if (playingPlaylistIdRef.current === playlistId) {
+        const playingId = playingItemIdRef.current;
+        if (playingId && !items.some((item) => item.id.toLowerCase() === playingId.toLowerCase())) {
+          setPlayingPlaylistId(null);
+          playingPlaylistIdRef.current = null;
+          playingItemIdRef.current = null;
+          setPlayback(initialPlaybackState);
+        }
+      }
+      appendEditEvent({
+        timestamp: new Date().toISOString(),
+        eventType: 'import',
+        itemIds: items.map((item) => item.id),
+        playlistId,
+        sourcePlaylistUrl: target.sourceUrl,
+      }).catch((error) => setNotice(`记录编辑历史失败：${String(error)}`));
+      setNotice(added === 0 && removed === 0
+        ? `列表「${target.name}」已是最新`
+        : `已刷新列表「${target.name}」：新增 ${added} 项，移除 ${removed} 项`);
+    } catch (error) {
+      setNotice(`刷新失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   /** 列表区/队列区分割栏拖拽：调整 sidebarWidth，并实时重测 WebView bounds。 */
   const onSidebarSplitterMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -641,26 +685,6 @@ export default function App() {
     webviewVisibleRef.current = true;
     void measureAndReportBounds();
     void loadAndPlay(item.url, positionSeconds);
-  };
-
-  // 刷新单个视频的最新标题：在子 webview 当前页 fetch B 站 view API，不打断当前播放。
-  // 失败（断网/视频失效）notice 提示；刷新中按钮禁用。更新 active 列表里该 item 的 title。
-  const handleRefreshTitle = async (item: PlaylistItem) => {
-    const playlistId = activePlaylistId;
-    if (!playlistId) return;
-    setRefreshingIds((prev) => new Set(prev).add(item.id));
-    try {
-      const title = await refreshVideoTitle(item.id);
-      setPlaylists((value) => value.map((playlist) =>
-        playlist.id === playlistId
-          ? { ...playlist, items: playlist.items.map((it) => it.id === item.id ? { ...it, title } : it), updatedAt: new Date().toISOString() }
-          : playlist
-      ));
-    } catch (error) {
-      setNotice(`刷新标题失败：${String(error)}`);
-    } finally {
-      setRefreshingIds((prev) => { const next = new Set(prev); next.delete(item.id); return next; });
-    }
   };
 
   const scrollToCurrentItem = () => {
@@ -750,7 +774,7 @@ export default function App() {
           {notice && <div className="notice">{notice}</div>}
         </header>
         <div className="playlist-scroll" ref={playlistScrollRef}>
-          <PlaylistQueue items={items} currentItemId={currentItemId} refreshingIds={refreshingIds} onPlay={handlePlay} onRefresh={handleRefreshTitle} onDelete={handleDelete} />
+          <PlaylistQueue items={items} currentItemId={currentItemId} onPlay={handlePlay} onDelete={handleDelete} />
         </div>
         <button
           className="queue-jump-current"
@@ -787,6 +811,7 @@ export default function App() {
       />
       {ctxMenu && (
         <div className="ctx-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }}>
+          <button onClick={() => { void handleRefreshPlaylist(ctxMenu.playlistId); setCtxMenu(null); }}>刷新</button>
           <button onClick={() => { void handleRenamePlaylist(ctxMenu.playlistId); setCtxMenu(null); }}>重命名</button>
           <button className="danger" onClick={() => { void handleDeletePlaylist(ctxMenu.playlistId); setCtxMenu(null); }}>删除列表</button>
         </div>
