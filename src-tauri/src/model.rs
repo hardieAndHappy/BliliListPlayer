@@ -79,6 +79,16 @@ fn default_playback_mode() -> PlaybackMode {
     PlaybackMode::ListLoop
 }
 
+/// 删除记录（墓碑）：用户手动删除的视频快照。旧文件无此字段时 serde default 取空数组。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedItem {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub deleted_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalPlaylist {
@@ -89,6 +99,8 @@ pub struct LocalPlaylist {
     pub created_at: String,
     pub updated_at: String,
     pub items: Vec<PlaylistItem>,
+    #[serde(default)]
+    pub deleted_items: Vec<DeletedItem>,
     pub playback: PlaybackContext,
 }
 

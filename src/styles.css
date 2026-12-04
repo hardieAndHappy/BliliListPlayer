@@ -28,3 +28,16 @@
 .queue-jump-current{position:absolute;left:18px;bottom:16px;z-index:2;display:flex;align-items:center;justify-content:center;width:40px;height:40px;border:1px solid #e5e7eb;border-radius:50%;background:#fff;color:#fb7299;font-size:24px;font-weight:900;line-height:1;cursor:pointer;box-shadow:0 4px 14px #0002}
 .queue-jump-current:hover{background:#fff0f4;border-color:#fb7299}
 .queue-jump-current:disabled{opacity:.45;cursor:default}
+/* 删除记录面板（DeletedItemsPanel） */
+.deleted-hint{margin:0;padding:10px 20px 0;color:#9499a0;font-size:13px}
+.deleted-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:10px;padding:9px 8px;border-radius:8px}
+.deleted-row:hover{background:#fff8fb}
+.deleted-at{color:#9499a0;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.deleted-remove{border:1px solid #ddd;background:#fff;color:#6b7280;font-size:12px;padding:4px 10px;border-radius:6px;cursor:pointer}
+.deleted-remove:hover{border-color:#fb7299;color:#fb7299;background:#fff0f4}
+.modal-card .empty-state{padding:40px 0}
+.modal-foot .danger{border-color:#d65;color:#d65}
+.modal-foot .danger:hover{background:#fdeaea}
+.modal-foot .danger:disabled{opacity:.45;cursor:default}
+.flex-spacer{flex:1}
+.ctx-menu button:disabled{opacity:.45;cursor:default}

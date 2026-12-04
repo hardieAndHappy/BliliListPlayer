@@ -31,6 +31,15 @@ export interface PlaylistDocument {
   playlists: LocalPlaylist[];
 }
 
+/** 删除记录（墓碑）：用户手动删除的视频快照。刷新/同源重新导入时按 id（不区分大小写）跳过；
+ *  手动追加该视频或从「删除记录」面板移除后解除，之后再刷新可重新加回。 */
+export interface DeletedItem {
+  id: string;
+  title: string;
+  url: string;
+  deletedAt: string;
+}
+
 export interface LocalPlaylist {
   id: string;
   name: string;
@@ -39,6 +48,8 @@ export interface LocalPlaylist {
   createdAt: string;
   updatedAt: string;
   items: PlaylistItem[];
+  /** 旧 playlists.json 无此字段时 Rust serde default 取空数组。 */
+  deletedItems: DeletedItem[];
   playback: PlaybackContext;
 }
 

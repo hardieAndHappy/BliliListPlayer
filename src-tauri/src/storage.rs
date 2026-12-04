@@ -140,6 +140,7 @@ mod tests {
                 created_at: "now".into(),
                 updated_at: "now".into(),
                 items: vec![],
+                deleted_items: vec![],
                 playback: PlaybackContext {
                     mode: PlaybackMode::Ordered,
                     current_item_id: None,

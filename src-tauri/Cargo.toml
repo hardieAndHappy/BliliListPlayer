@@ -20,3 +20,7 @@ tauri = { version = "2", features = ["unstable", "tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+
+# 桌面端单实例（全局锁）：Windows 以 identifier 为名创建命名互斥体，跨进程互斥。
+[target."cfg(not(any(target_os = \"android\", target_os = \"ios\")))".dependencies]
+tauri-plugin-single-instance = "2"

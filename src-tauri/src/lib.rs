@@ -100,7 +100,16 @@ pub fn run() {
             "--autoplay-policy=no-user-gesture-required",
         );
     }
-    tauri::Builder::default()
+    // ── 全局锁：操作系统级单实例 ──
+    // Windows 上以 identifier（com.bililistplayer.app）为名创建命名互斥体，跨进程互斥。
+    // 第二个进程启动时拿不到锁：不建窗口，先通过 IPC 让首实例执行此回调（唤起主窗口，
+    // 覆盖最小化/隐藏到托盘两种态），随后第二个进程自行退出。插件须保持最先注册。
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        show_main_window(app);
+    }));
+    builder
         .setup(|app| {
             // 便携版：数据存 exe 同级目录（免安装、随 exe 走）。
             // 用 std::env::current_exe 取 exe 路径绕过 Tauri 路径 API 的 unknown path

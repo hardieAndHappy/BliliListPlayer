@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { PlaybackControls } from './components/PlaybackControls';
+import { DeletedItemsPanel } from './components/DeletedItemsPanel';
 import { PlaylistQueue } from './components/PlaylistQueue';
 import { validateListUrl } from './services/bilibiliParser';
 import { getPageAccessErrorMessage } from './services/bilibiliPageState';
@@ -17,6 +18,7 @@ import type { LocalPlaylist, ParsedItem, PlaylistDocument, PlaylistItem } from '
 
 const emptyPlaylist = (sourceUrl: string, name: string): LocalPlaylist => ({
   id: crypto.randomUUID(), name, sourceUrl, status: 'active', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), items: [],
+  deletedItems: [],
   playback: { mode: 'list-loop', currentItemId: null, currentPositionSeconds: 0, randomSeed: null, randomRound: [] },
 });
 
@@ -40,6 +42,8 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; playlistId: string } | null>(null);
+  // 「删除记录」面板当前展示的歌单 id（null = 关闭）。
+  const [deletedPanelPlaylistId, setDeletedPanelPlaylistId] = useState<string | null>(null);
   // 当前正在播放的视频所属列表 id（与选中列表 activePlaylistId 区分）。
   // 侧边栏据此给"正在播放"的列表加播放标记；切列表浏览时若正在播放则不隐藏 webview。
   const [playingPlaylistId, setPlayingPlaylistId] = useState<string | null>(null);
@@ -100,6 +104,8 @@ export default function App() {
 
   const active = playlists.find((playlist) => playlist.id === activePlaylistId) ?? null;
   const items = active?.items ?? [];
+  // 「删除记录」面板当前展示的歌单对象。
+  const deletedPanelTarget = playlists.find((playlist) => playlist.id === deletedPanelPlaylistId) ?? null;
   const current = useMemo(() => items.find((item) => item.id === currentItemId), [items, currentItemId]);
 
   // 构造落盘文档：播放模式是全局设置（顶层 playbackMode，跨列表共享，不随列表切换恢复默认），
@@ -417,7 +423,7 @@ export default function App() {
       const { items: parsedItems, listTitle } = await captureAndParse(normalized);
       // 不弹预览，直接落库：同来源更新（自动去重追加），否则新建列表。
       const added = applyImport(parsedItems, normalized, existing, listTitle);
-      setNotice(`已导入 ${added} 项${existing ? '（已自动跳过已存在）' : ''}`);
+      setNotice(`已导入 ${added} 项${existing ? '（已自动跳过已存在/已删除）' : ''}`);
     } catch (error) {
       setNotice(`导入失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -463,9 +469,16 @@ export default function App() {
         setNotice('该视频已在当前列表中');
         return;
       }
+      // 手动追加不受删除记录约束（用户显式要回来），并把相应墓碑解除，之后刷新不再跳过。
+      const addedIds = new Set(newItems.map((item) => item.id.toLowerCase()));
       setPlaylists((value) => value.map((playlist) =>
         playlist.id === active.id
-          ? { ...playlist, items: [...playlist.items, ...newItems], updatedAt: new Date().toISOString() }
+          ? {
+              ...playlist,
+              items: [...playlist.items, ...newItems],
+              deletedItems: playlist.deletedItems.filter((deleted) => !addedIds.has(deleted.id.toLowerCase())),
+              updatedAt: new Date().toISOString(),
+            }
           : playlist
       ));
       appendEditEvent({
@@ -491,8 +504,10 @@ export default function App() {
       setPlaylists((value) => value.map((playlist) => {
         if (playlist.id !== existing.id) return playlist;
         const existingIds = new Set(playlist.items.map((item) => item.id.toLowerCase()));
+        // 删除记录（墓碑）里的条目不重新加回（用户删过的视频导入时跳过）。
+        const deletedIds = new Set(playlist.deletedItems.map((deleted) => deleted.id.toLowerCase()));
         const additions = newItems
-          .filter((item) => !existingIds.has(item.id.toLowerCase()))
+          .filter((item) => !existingIds.has(item.id.toLowerCase()) && !deletedIds.has(item.id.toLowerCase()))
           .map((item, index) => ({ ...item, position: playlist.items.length + index }));
         added = additions.length;
         return { ...playlist, items: [...playlist.items, ...additions], updatedAt: new Date().toISOString() };
@@ -525,9 +540,23 @@ export default function App() {
         : playlist
     ));
 
+  /// 删除单个视频：从 items 移除的同时写入该歌单的删除记录（墓碑），
+  /// 使右键刷新/同源重新导入不再把它加回来；手动追加或从「删除记录」面板移除可解除。
   const handleDelete = (id: string) => {
     const snapshot = buildDocument(playlists, activePlaylistId, currentItemId, mode);
-    updateItems((value) => value.filter((item) => item.id !== id));
+    setPlaylists((value) => value.map((playlist) => {
+      if (playlist.id !== activePlaylistId) return playlist;
+      const target = playlist.items.find((item) => item.id === id);
+      const alreadyRecorded = playlist.deletedItems.some((deleted) => deleted.id.toLowerCase() === id.toLowerCase());
+      return {
+        ...playlist,
+        items: playlist.items.filter((item) => item.id !== id),
+        deletedItems: target && !alreadyRecorded
+          ? [...playlist.deletedItems, { id: target.id, title: target.title, url: target.url, deletedAt: new Date().toISOString() }]
+          : playlist.deletedItems,
+        updatedAt: new Date().toISOString(),
+      };
+    }));
     appendEditEvent({
       timestamp: new Date().toISOString(),
       eventType: 'delete',
@@ -586,6 +615,53 @@ export default function App() {
     }).catch((error) => setNotice(`记录编辑历史失败：${String(error)}`));
   };
 
+  /// 打开「删除记录」面板：右键歌单触发。先隐藏子 webview 防原生层遮挡 HTML 弹层。
+  const handleOpenDeletedPanel = async (playlistId: string) => {
+    await hideBilibiliWebview();
+    setDeletedPanelPlaylistId(playlistId);
+  };
+
+  /// 从删除记录移除单条（解除墓碑）：下次刷新/同源导入即可重新加回该视频。
+  const handleRemoveDeletedRecord = (playlistId: string, id: string) => {
+    setPlaylists((value) => value.map((playlist) =>
+      playlist.id === playlistId
+        ? {
+            ...playlist,
+            deletedItems: playlist.deletedItems.filter((deleted) => deleted.id.toLowerCase() !== id.toLowerCase()),
+            updatedAt: new Date().toISOString(),
+          }
+        : playlist
+    ));
+    appendEditEvent({
+      timestamp: new Date().toISOString(),
+      eventType: 'remove-deleted',
+      itemIds: [id],
+      playlistId,
+      sourcePlaylistUrl: playlists.find((playlist) => playlist.id === playlistId)?.sourceUrl,
+    }).catch((error) => setNotice(`记录编辑历史失败：${String(error)}`));
+    setNotice('已移除删除记录，下次刷新将重新加回该视频');
+  };
+
+  /// 清空该歌单全部删除记录（解除全部墓碑）。
+  const handleClearDeletedRecords = (playlistId: string) => {
+    const target = playlists.find((playlist) => playlist.id === playlistId);
+    if (!target || target.deletedItems.length === 0) return;
+    const clearedIds = target.deletedItems.map((deleted) => deleted.id);
+    setPlaylists((value) => value.map((playlist) =>
+      playlist.id === playlistId
+        ? { ...playlist, deletedItems: [], updatedAt: new Date().toISOString() }
+        : playlist
+    ));
+    appendEditEvent({
+      timestamp: new Date().toISOString(),
+      eventType: 'remove-deleted',
+      itemIds: clearedIds,
+      playlistId,
+      sourcePlaylistUrl: target.sourceUrl,
+    }).catch((error) => setNotice(`记录编辑历史失败：${String(error)}`));
+    setNotice(`已清空 ${clearedIds.length} 条删除记录，下次刷新将重新加回`);
+  };
+
   /// 刷新列表：右键侧边栏列表项触发，从来源 URL 重新抓取并**完全镜像**源列表
   /// （新增追加、缺失移除、顺序对齐源；存活条目保留播放进度/计数，标题等取线上最新）。
   /// 与导入同口径：隐藏 webview 后台抓取，若正在播放该列表的视频则播放被打断；
@@ -599,7 +675,7 @@ export default function App() {
       await hideBilibiliWebview();
       await navigateBilibili(target.sourceUrl);
       const { items: parsedItems } = await captureAndParse(target.sourceUrl);
-      const { items, added, removed } = mirrorPlaylistItems(target.items, parsedItems);
+      const { items, added, removed, skipped } = mirrorPlaylistItems(target.items, parsedItems, target.deletedItems.map((deleted) => deleted.id));
       setPlaylists((value) => value.map((playlist) =>
         playlist.id === playlistId
           ? { ...playlist, items, updatedAt: new Date().toISOString() }
@@ -621,9 +697,10 @@ export default function App() {
         playlistId,
         sourcePlaylistUrl: target.sourceUrl,
       }).catch((error) => setNotice(`记录编辑历史失败：${String(error)}`));
+      const skippedNote = skipped > 0 ? `（跳过 ${skipped} 个已删除）` : '';
       setNotice(added === 0 && removed === 0
-        ? `列表「${target.name}」已是最新`
-        : `已刷新列表「${target.name}」：新增 ${added} 项，移除 ${removed} 项`);
+        ? `列表「${target.name}」已是最新${skippedNote}`
+        : `已刷新列表「${target.name}」：新增 ${added} 项，移除 ${removed} 项${skippedNote}`);
     } catch (error) {
       setNotice(`刷新失败：${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -813,8 +890,20 @@ export default function App() {
         <div className="ctx-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }}>
           <button onClick={() => { void handleRefreshPlaylist(ctxMenu.playlistId); setCtxMenu(null); }}>刷新</button>
           <button onClick={() => { void handleRenamePlaylist(ctxMenu.playlistId); setCtxMenu(null); }}>重命名</button>
+          <button
+            disabled={(playlists.find((playlist) => playlist.id === ctxMenu.playlistId)?.deletedItems.length ?? 0) === 0}
+            onClick={() => { void handleOpenDeletedPanel(ctxMenu.playlistId); setCtxMenu(null); }}
+          >删除记录</button>
           <button className="danger" onClick={() => { void handleDeletePlaylist(ctxMenu.playlistId); setCtxMenu(null); }}>删除列表</button>
         </div>
+      )}
+      {deletedPanelTarget && (
+        <DeletedItemsPanel
+          playlist={deletedPanelTarget}
+          onRemove={(id) => handleRemoveDeletedRecord(deletedPanelTarget.id, id)}
+          onClearAll={() => handleClearDeletedRecords(deletedPanelTarget.id)}
+          onClose={() => setDeletedPanelPlaylistId(null)}
+        />
       )}
     </div>
   );
